@@ -234,7 +234,7 @@ jobs:
           fi
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             cmake --install build --strip
-            lipo -verify_arch "${{ matrix.arch }}" "$install_dir/bin/curl-impersonate"
+            lipo "$install_dir/bin/curl-impersonate" -verify_arch "${{ matrix.arch }}"
           elif [[ "${{ runner.os }}" == "Linux" && "${{ endsWith(matrix.host, 'musl') }}" == "true" ]]; then
             make install BUILD_DIR=build CMAKE_CONFIGURE_ARGS="$cmake_args"
           else
@@ -378,10 +378,9 @@ jobs:
 
   build-apple-native:
     needs: apple-changes
-    if: needs.apple-changes.outputs.changed == 'true'
+    if: github.event_name != 'pull_request' && needs.apple-changes.outputs.changed == 'true'
     name: (arm64-macos) Build curl-impersonate
-    # Fork pull requests use a fresh Mac without NoMac's persistent disk.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'nomac' || 'nomac-cache' }}
+    runs-on: macos-15
     concurrency: *build-concurrency
     strategy:
       matrix:
@@ -401,7 +400,7 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           missing=()
-          for tool in cmake ninja pkg-config ccache; do
+          for tool in cmake ninja pkg-config; do
             command -v "$tool" >/dev/null || missing+=("$tool")
           done
           if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
@@ -423,8 +422,10 @@ jobs:
             echo "CMAKE_TOOLCHAIN_FILE=$GITHUB_WORKSPACE/.github/apple-toolchain.cmake"
             # Each ExternalProject also runs a parallel build.
             echo "JOBS=2"
-            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
-            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            if command -v ccache >/dev/null; then
+              echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            fi
             echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_COMPILERCHECK=content"
@@ -443,6 +444,7 @@ jobs:
           restore-keys: apple-downloads-v1-
 
       - name: Cache Apple compiler objects
+        if: env.CMAKE_C_COMPILER_LAUNCHER == 'ccache'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -485,10 +487,9 @@ jobs:
           path: ${{ runner.temp }}/ios-slice
 
   build-apple-release:
-    if: startsWith(github.ref, 'refs/tags/')
-    # Skipped jobs are named before their matrix is expanded.
-    name: Build Apple release artifacts
-    runs-on: nomac
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    name: (${{ matrix.host_label }}) Build Apple artifacts
+    runs-on: ${{ matrix.host_label == 'arm64-macos' && 'macos-15' || 'macos-26-intel' }}
     concurrency: *build-concurrency
     strategy:
       fail-fast: false
@@ -644,8 +645,8 @@ jobs:
 
   ios-xcframework:
     name: (iOS) Create XCFramework
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: nomac
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-26-intel
     needs: build-apple-release
     steps:
       - name: Download device slice
